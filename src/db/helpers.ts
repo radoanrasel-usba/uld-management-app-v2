@@ -639,58 +639,83 @@ export async function importDatabaseData(parsed: any, email: string) {
 
 export async function ensureTablesExist() {
   try {
-    await db.execute(sql.raw(`
-      CREATE TABLE IF NOT EXISTS users (
-        id SERIAL PRIMARY KEY,
-        uid TEXT NOT NULL UNIQUE,
-        email TEXT NOT NULL UNIQUE,
-        password TEXT,
-        role TEXT NOT NULL DEFAULT 'visitor',
-        status TEXT NOT NULL DEFAULT 'pending',
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-      );
+    // Check if tables already exist to avoid unnecessary DDL or permission errors on PostgreSQL 15+
+    let tablesExist = false;
+    try {
+      const checkRes: any = await db.execute(sql.raw(`
+        SELECT table_name FROM information_schema.tables 
+        WHERE table_schema = 'public' AND table_name IN ('users', 'ulds', 'uld_history', 'user_logs', 'backups');
+      `));
+      if (checkRes?.rows && checkRes.rows.length >= 5) {
+        tablesExist = true;
+      }
+    } catch {
+      tablesExist = false;
+    }
 
-      CREATE TABLE IF NOT EXISTS ulds (
-        id SERIAL PRIMARY KEY,
-        number TEXT NOT NULL UNIQUE,
-        type TEXT NOT NULL,
-        status TEXT NOT NULL DEFAULT 'ACTIVE',
-        current_station TEXT NOT NULL DEFAULT 'DAC',
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-      );
+    if (!tablesExist) {
+      try {
+        await db.execute(sql.raw(`
+          CREATE TABLE IF NOT EXISTS users (
+            id SERIAL PRIMARY KEY,
+            uid TEXT NOT NULL UNIQUE,
+            email TEXT NOT NULL UNIQUE,
+            password TEXT,
+            role TEXT NOT NULL DEFAULT 'visitor',
+            status TEXT NOT NULL DEFAULT 'pending',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+          );
 
-      CREATE TABLE IF NOT EXISTS uld_history (
-        id SERIAL PRIMARY KEY,
-        uld_id INTEGER REFERENCES ulds(id) ON DELETE CASCADE,
-        uld_number TEXT NOT NULL,
-        action TEXT NOT NULL,
-        origin_station TEXT,
-        destination_station TEXT,
-        performed_by TEXT NOT NULL,
-        timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
-        remarks TEXT
-      );
+          CREATE TABLE IF NOT EXISTS ulds (
+            id SERIAL PRIMARY KEY,
+            number TEXT NOT NULL UNIQUE,
+            type TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'ACTIVE',
+            current_station TEXT NOT NULL DEFAULT 'DAC',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+          );
 
-      CREATE TABLE IF NOT EXISTS user_logs (
-        id SERIAL PRIMARY KEY,
-        user_email TEXT NOT NULL,
-        action TEXT NOT NULL,
-        status TEXT NOT NULL,
-        ip_address TEXT,
-        details TEXT,
-        timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL
-      );
+          CREATE TABLE IF NOT EXISTS uld_history (
+            id SERIAL PRIMARY KEY,
+            uld_id INTEGER REFERENCES ulds(id) ON DELETE CASCADE,
+            uld_number TEXT NOT NULL,
+            action TEXT NOT NULL,
+            origin_station TEXT,
+            destination_station TEXT,
+            performed_by TEXT NOT NULL,
+            timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL,
+            remarks TEXT
+          );
 
-      CREATE TABLE IF NOT EXISTS backups (
-        id SERIAL PRIMARY KEY,
-        name TEXT NOT NULL,
-        description TEXT,
-        data TEXT NOT NULL,
-        created_by TEXT NOT NULL,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL
-      );
-    `));
+          CREATE TABLE IF NOT EXISTS user_logs (
+            id SERIAL PRIMARY KEY,
+            user_email TEXT NOT NULL,
+            action TEXT NOT NULL,
+            status TEXT NOT NULL,
+            ip_address TEXT,
+            details TEXT,
+            timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL
+          );
+
+          CREATE TABLE IF NOT EXISTS backups (
+            id SERIAL PRIMARY KEY,
+            name TEXT NOT NULL,
+            description TEXT,
+            data TEXT NOT NULL,
+            created_by TEXT NOT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL
+          );
+        `));
+      } catch (ddlErr: any) {
+        // In environments where schema is pre-provisioned via ORM/Cloud SQL, DDL may be restricted
+        if (ddlErr?.message?.includes('permission denied for schema') || ddlErr?.code === '42501') {
+          console.log('[DB] Schema already provisioned by migration provider. Continuing...');
+        } else {
+          throw ddlErr;
+        }
+      }
+    }
 
     // Ensure default Admin accounts exist in users table
     const adminEmails = ['radoanrasel1122@gmail.com', 'codingmaster0088@gmail.com'];

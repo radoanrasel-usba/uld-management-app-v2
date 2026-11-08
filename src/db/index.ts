@@ -15,6 +15,7 @@ export const createPool = () => {
     const requiresSSL =
       dbUrl.includes('supabase.co') ||
       dbUrl.includes('render.com') ||
+      dbUrl.includes('neon.tech') ||
       dbUrl.includes('sslmode=require') ||
       dbUrl.includes('sslmode=no-verify') ||
       dbUrl.includes('ssl=true');
