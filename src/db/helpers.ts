@@ -251,13 +251,14 @@ export async function sendUlds(ids: number[], destination: string, origin: strin
         });
     }
 
-    // Log in user logs
+    // Log in user logs with exact ULD numbers
+    const sentNumbers = updatedUlds.map(u => u.number).join(', ');
     await db.insert(userLogs)
       .values({
         userEmail: email,
         action: 'SEND_ULD',
         status: 'SUCCESS',
-        details: `Sent ${ids.length} ULDs from ${origin} to ${destination}. Remarks: ${remarks || 'None'}`,
+        details: `Sent ${updatedUlds.length} ULDs (${sentNumbers}) from ${origin} to ${destination}. Remarks: ${remarks || 'None'}`,
       });
 
     return updatedUlds;
@@ -300,13 +301,14 @@ export async function receiveUlds(ids: number[], origin: string, email: string) 
         });
     }
 
-    // Log in user logs
+    // Log in user logs with exact ULD numbers
+    const receivedNumbers = updatedUlds.map(u => u.number).join(', ');
     await db.insert(userLogs)
       .values({
         userEmail: email,
         action: 'RECEIVE_ULD',
         status: 'SUCCESS',
-        details: `Received ${ids.length} ULDs at DAC from ${origin}`,
+        details: `Received ${updatedUlds.length} ULDs (${receivedNumbers}) at DAC from ${origin}`,
       });
 
     return updatedUlds;
@@ -510,6 +512,80 @@ export async function createDatabaseBackup(name: string, description: string, em
   }
 }
 
+export async function createAutomaticBackup(
+  reason: string = 'SCHEDULED_AUTO_BACKUP',
+  force: boolean = false,
+  cooldownMinutes: number = 30
+) {
+  try {
+    if (!force) {
+      const latestAuto = await db.select({
+        id: backups.id,
+        createdAt: backups.createdAt,
+      })
+        .from(backups)
+        .where(eq(backups.createdBy, 'system@auto-backup'))
+        .orderBy(desc(backups.createdAt))
+        .limit(1);
+
+      if (latestAuto.length > 0 && latestAuto[0].createdAt) {
+        const elapsedMs = Date.now() - new Date(latestAuto[0].createdAt).getTime();
+        if (elapsedMs < cooldownMinutes * 60 * 1000) {
+          return null;
+        }
+      }
+    }
+
+    const allUsers = await db.select().from(users);
+    const allUlds = await db.select().from(ulds);
+    const allHistory = await db.select().from(uldHistory);
+    const allLogs = await db.select().from(userLogs);
+
+    if (allUlds.length === 0) {
+      return null;
+    }
+
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const stamp = `${now.getUTCFullYear()}_${pad(now.getUTCMonth() + 1)}_${pad(now.getUTCDate())}_${pad(now.getUTCHours())}_${pad(now.getUTCMinutes())}`;
+    const name = `AutoBackup_${stamp}_UTC`;
+
+    const serialized = JSON.stringify({
+      users: allUsers,
+      ulds: allUlds,
+      uldHistory: allHistory,
+      userLogs: allLogs,
+    });
+
+    const inserted = await db.insert(backups)
+      .values({
+        name,
+        description: `Automatic System Snapshot (${reason}) — ${allUlds.length} ULDs, ${allHistory.length} History`,
+        data: serialized,
+        createdBy: 'system@auto-backup',
+      })
+      .returning({ id: backups.id, name: backups.name });
+
+    // Keep the latest 20 automatic backups to avoid bloating storage
+    const autoList = await db.select({ id: backups.id })
+      .from(backups)
+      .where(eq(backups.createdBy, 'system@auto-backup'))
+      .orderBy(desc(backups.createdAt));
+
+    if (autoList.length > 20) {
+      for (const oldBk of autoList.slice(20)) {
+        await db.delete(backups).where(eq(backups.id, oldBk.id));
+      }
+    }
+
+    console.log(`[AUTO-BACKUP] Created automatic snapshot ${name} (${reason})`);
+    return inserted[0];
+  } catch (error) {
+    console.error('[AUTO-BACKUP] Automatic backup failed (non-fatal):', error);
+    return null;
+  }
+}
+
 export async function restoreDatabaseBackup(backupId: number, email: string) {
   try {
     // Retrieve the backup
@@ -518,8 +594,10 @@ export async function restoreDatabaseBackup(backupId: number, email: string) {
       throw new Error('Backup not found');
     }
     const backup = backupResult[0];
-
     const parsed = JSON.parse(backup.data);
+
+    // Take an automatic pre-restore safety snapshot before overwriting tables
+    await createAutomaticBackup(`PRE_RESTORE_${backup.name}`, true, 0);
 
     // Clear and restore tables inside a single transaction
     await db.transaction(async (tx) => {
@@ -737,21 +815,14 @@ export async function ensureTablesExist() {
 
 export async function seedUldsIfEmpty() {
   try {
-    const existing = await db.select().from(ulds);
-    const hasOldFormat = existing.some(u => u.number.includes('UB') || u.number.startsWith('AKE0') || u.number.startsWith('PMC0'));
+    const existing = await db.select({ id: ulds.id }).from(ulds).limit(1);
 
-    if (existing.length === 257 && !hasOldFormat) {
-      console.log('[SEED] Database already contains 257 updated ULDs (197 AKE & 60 PMC). Skipping auto-seeding.');
+    if (existing.length > 0) {
+      console.log('[SEED] Database already contains ULDs. Skipping auto-seeding to preserve operational data.');
       return;
     }
 
-    if (existing.length > 0) {
-      console.log(`[SEED] Resetting database to match exact stock requirements: 197 AKEs & 60 PMCs (Total 257)...`);
-      await db.delete(uldHistory);
-      await db.delete(ulds);
-    }
-
-    console.log('[SEED] Seeding 197 AKE units (AKE-1001 to AKE-1197) and 60 PMC units (PMC-10001 to PMC-10060)...');
+    console.log('[SEED] ULD table is empty. Seeding 197 AKE units (AKE-1001 to AKE-1197) and 60 PMC units (PMC-10001 to PMC-10060)...');
 
     // Generate 197 AKE numbers: AKE-1001 to AKE-1197
     const akeUlds = [];
