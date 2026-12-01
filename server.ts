@@ -69,9 +69,10 @@ async function startServer() {
   app.use(express.json({ limit: '50mb' }));
   app.use(express.urlencoded({ limit: '50mb', extended: true }));
 
-  // Lightweight health check endpoint (for cron-job.org keep-alive & uptime checks)
+  // Lightweight health check endpoint (for cron-job.org keep-alive & 6-hour rolling backup check)
   app.get('/api/health', (_req, res) => {
     res.status(200).json({ status: 'ok', timestamp: new Date().toISOString() });
+    void createAutomaticBackup('CRON_6H_CHECK', false, 360);
   });
 
   // SSE stream endpoint for real-time notifications
@@ -458,7 +459,6 @@ async function startServer() {
       }
       const uld = await createUld(number.toUpperCase().trim(), type, currentStation || 'DAC', status || 'ACTIVE', email);
       broadcastRealtimeUpdate('ulds_changed');
-      void createAutomaticBackup('AUTO_ULD_CREATED', false, 30);
       res.status(201).json(uld);
     } catch (error: any) {
       res.status(500).json({ error: error.message });
@@ -474,7 +474,6 @@ async function startServer() {
       }
       const result = await deleteUld(uldId, email);
       broadcastRealtimeUpdate('ulds_changed');
-      void createAutomaticBackup('AUTO_ULD_DELETED', false, 30);
       res.json(result);
     } catch (error: any) {
       res.status(500).json({ error: error.message });
@@ -490,7 +489,6 @@ async function startServer() {
       }
       const result = await deleteUldsBatch(ids, email);
       broadcastRealtimeUpdate('ulds_changed');
-      void createAutomaticBackup('AUTO_ULD_BATCH_DELETED', false, 30);
       res.json(result);
     } catch (error: any) {
       res.status(500).json({ error: error.message });
@@ -506,7 +504,6 @@ async function startServer() {
       }
       const result = await sendUlds(ids, destination, origin || 'DAC', email, remarks);
       broadcastRealtimeUpdate('ulds_changed');
-      void createAutomaticBackup('AUTO_ULD_SEND', false, 30);
       res.json(result);
     } catch (error: any) {
       res.status(500).json({ error: error.message });
@@ -522,7 +519,6 @@ async function startServer() {
       }
       const result = await receiveUlds(ids, origin, email);
       broadcastRealtimeUpdate('ulds_changed');
-      void createAutomaticBackup('AUTO_ULD_RECEIVE', false, 30);
       res.json(result);
     } catch (error: any) {
       res.status(500).json({ error: error.message });
@@ -538,7 +534,6 @@ async function startServer() {
       }
       const result = await changeUldStatus(id, status, email);
       broadcastRealtimeUpdate('ulds_changed');
-      void createAutomaticBackup('AUTO_ULD_STATUS', false, 30);
       res.json(result);
     } catch (error: any) {
       res.status(500).json({ error: error.message });
@@ -762,11 +757,11 @@ async function startServer() {
   await ensureTablesExist();
   await seedUldsIfEmpty();
 
-  // Ensure an automatic backup snapshot exists on startup and schedule every 6 hours
-  await createAutomaticBackup('STARTUP_SNAPSHOT', false, 360);
+  // Rolling 6-hour automatic backup: creates 1st backup, and every 6 hours replaces the previous auto-backup
+  await createAutomaticBackup('STARTUP_6H_CHECK', false, 360);
   setInterval(() => {
-    void createAutomaticBackup('SCHEDULED_6H_SNAPSHOT', false, 350);
-  }, 6 * 60 * 60 * 1000);
+    void createAutomaticBackup('SCHEDULED_6H_BACKUP', false, 360);
+  }, 15 * 60 * 1000);
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`[SERVER] Aviation ULD Operations Server listening on http://localhost:${PORT}`);

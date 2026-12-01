@@ -1,4 +1,4 @@
-import { eq, desc, and, or, like, sql } from 'drizzle-orm';
+import { eq, ne, desc, and, or, like, sql } from 'drizzle-orm';
 import { db } from './index';
 import { users, ulds, uldHistory, userLogs, backups } from './schema';
 
@@ -512,11 +512,17 @@ export async function createDatabaseBackup(name: string, description: string, em
   }
 }
 
+let isAutoBackupRunning = false;
+
 export async function createAutomaticBackup(
-  reason: string = 'SCHEDULED_AUTO_BACKUP',
+  reason: string = 'SCHEDULED_6H_BACKUP',
   force: boolean = false,
-  cooldownMinutes: number = 30
+  cooldownMinutes: number = 360,
+  backupOwner: 'system@auto-backup' | 'system@pre-restore' = 'system@auto-backup'
 ) {
+  if (isAutoBackupRunning) return null;
+  isAutoBackupRunning = true;
+
   try {
     if (!force) {
       const latestAuto = await db.select({
@@ -524,7 +530,7 @@ export async function createAutomaticBackup(
         createdAt: backups.createdAt,
       })
         .from(backups)
-        .where(eq(backups.createdBy, 'system@auto-backup'))
+        .where(eq(backups.createdBy, backupOwner))
         .orderBy(desc(backups.createdAt))
         .limit(1);
 
@@ -548,7 +554,8 @@ export async function createAutomaticBackup(
     const now = new Date();
     const pad = (n: number) => String(n).padStart(2, '0');
     const stamp = `${now.getUTCFullYear()}_${pad(now.getUTCMonth() + 1)}_${pad(now.getUTCDate())}_${pad(now.getUTCHours())}_${pad(now.getUTCMinutes())}`;
-    const name = `AutoBackup_${stamp}_UTC`;
+    const prefix = backupOwner === 'system@pre-restore' ? 'PreRestoreBackup' : 'AutoBackup_6H';
+    const name = `${prefix}_${stamp}_UTC`;
 
     const serialized = JSON.stringify({
       users: allUsers,
@@ -557,32 +564,35 @@ export async function createAutomaticBackup(
       userLogs: allLogs,
     });
 
-    const inserted = await db.insert(backups)
-      .values({
-        name,
-        description: `Automatic System Snapshot (${reason}) — ${allUlds.length} ULDs, ${allHistory.length} History`,
-        data: serialized,
-        createdBy: 'system@auto-backup',
-      })
-      .returning({ id: backups.id, name: backups.name });
+    // Atomic replacement: insert new backup FIRST, then remove previous backup(s) of the same type
+    const created = await db.transaction(async (tx) => {
+      const inserted = await tx.insert(backups)
+        .values({
+          name,
+          description: `Automatic 6H Rolling Snapshot (${reason}) — ${allUlds.length} ULDs, ${allHistory.length} History`,
+          data: serialized,
+          createdBy: backupOwner,
+        })
+        .returning({ id: backups.id, name: backups.name });
 
-    // Keep the latest 20 automatic backups to avoid bloating storage
-    const autoList = await db.select({ id: backups.id })
-      .from(backups)
-      .where(eq(backups.createdBy, 'system@auto-backup'))
-      .orderBy(desc(backups.createdAt));
+      await tx.delete(backups)
+        .where(
+          and(
+            eq(backups.createdBy, backupOwner),
+            ne(backups.id, inserted[0].id)
+          )
+        );
 
-    if (autoList.length > 20) {
-      for (const oldBk of autoList.slice(20)) {
-        await db.delete(backups).where(eq(backups.id, oldBk.id));
-      }
-    }
+      return inserted[0];
+    });
 
-    console.log(`[AUTO-BACKUP] Created automatic snapshot ${name} (${reason})`);
-    return inserted[0];
+    console.log(`[AUTO-BACKUP] Created ${name} (${reason}) and replaced previous ${backupOwner} snapshot.`);
+    return created;
   } catch (error) {
     console.error('[AUTO-BACKUP] Automatic backup failed (non-fatal):', error);
     return null;
+  } finally {
+    isAutoBackupRunning = false;
   }
 }
 
@@ -597,7 +607,7 @@ export async function restoreDatabaseBackup(backupId: number, email: string) {
     const parsed = JSON.parse(backup.data);
 
     // Take an automatic pre-restore safety snapshot before overwriting tables
-    await createAutomaticBackup(`PRE_RESTORE_${backup.name}`, true, 0);
+    await createAutomaticBackup(`PRE_RESTORE_${backup.name}`, true, 0, 'system@pre-restore');
 
     // Clear and restore tables inside a single transaction
     await db.transaction(async (tx) => {
