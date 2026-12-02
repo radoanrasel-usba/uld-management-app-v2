@@ -53,3 +53,11 @@ export const STATIONS = [
 ] as const;
 
 export type StationCode = typeof STATIONS[number];
+
+export function compareUldNumbers(a: string, b: string): number {
+  return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+}
+
+export function sortUldsSerialWise<T extends { number: string }>(list: T[]): T[] {
+  return [...list].sort((a, b) => compareUldNumbers(a.number, b.number));
+}

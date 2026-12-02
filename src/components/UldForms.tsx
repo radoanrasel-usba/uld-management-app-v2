@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { STATIONS, ULD } from '../types';
+import React, { useState, useMemo } from 'react';
+import { STATIONS, ULD, sortUldsSerialWise } from '../types';
 import { PlaneTakeoff, PlaneLanding, Plus, ShieldAlert, ArrowLeftRight, Trash2, Calendar } from 'lucide-react';
 
 interface UldFormsProps {
@@ -39,20 +39,23 @@ export default function UldForms({ currentForm, ulds, onClose, onSuccess, token,
   const [removeSearch, setRemoveSearch] = useState('');
   const [removeStation, setRemoveStation] = useState<string>('ALL');
 
+  // Always sort all ULDs serial-wise (e.g. AKE-1001, AKE-1002, AKE-1003...)
+  const sortedUlds = useMemo(() => sortUldsSerialWise(ulds), [ulds]);
+
   // Filter outstations (all stations except Dhaka)
   const outstations = STATIONS.filter(s => s !== 'DAC');
 
   // Dhaka stock
-  const dhakaStock = ulds.filter(u => u.currentStation === 'DAC');
+  const dhakaStock = sortedUlds.filter(u => u.currentStation === 'DAC');
 
   // Dhaka stock filtered
-  const dhakaStockFiltered = ulds.filter(
+  const dhakaStockFiltered = sortedUlds.filter(
     u => u.currentStation === 'DAC' &&
     (sendSearch === '' || u.number.toLowerCase().includes(sendSearch.toLowerCase()))
   );
 
   // Remove ULDs filtered
-  const uldsForRemove = ulds.filter(
+  const uldsForRemove = sortedUlds.filter(
     u => (removeStation === 'ALL' || u.currentStation === removeStation) &&
     (removeSearch === '' || u.number.toLowerCase().includes(removeSearch.toLowerCase()))
   );
@@ -267,7 +270,7 @@ export default function UldForms({ currentForm, ulds, onClose, onSuccess, token,
   };
 
   // Filter ULDs at selected receive origin
-  const uldsAtOrigin = ulds.filter(
+  const uldsAtOrigin = sortedUlds.filter(
     u => u.currentStation === receiveOrigin && 
     (receiveSearch === '' || u.number.toLowerCase().includes(receiveSearch.toLowerCase()))
   );
@@ -382,7 +385,7 @@ export default function UldForms({ currentForm, ulds, onClose, onSuccess, token,
                   className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-sky-500 font-mono text-xs cursor-pointer"
                 >
                   <option value="">-- SELECT TYPE / NUMBER --</option>
-                  {ulds.map((uld) => (
+                  {sortedUlds.map((uld) => (
                     <option key={uld.id} value={uld.id}>
                       [{uld.currentStation}] {uld.number} ({uld.status})
                     </option>

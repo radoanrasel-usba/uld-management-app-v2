@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { ULD, UserProfile } from './types';
+import { ULD, UserProfile, sortUldsSerialWise } from './types';
 import AuthPage from './components/AuthPage';
 import Dashboard from './components/Dashboard';
 import UldForms from './components/UldForms';
@@ -160,7 +160,7 @@ export default function App() {
       });
       if (uldsRes.ok) {
         const uldData = await uldsRes.json();
-        setUlds(uldData);
+        setUlds(sortUldsSerialWise(uldData));
       }
     } catch (err) {
       console.error('Error loading data:', err);
@@ -179,7 +179,7 @@ export default function App() {
       });
       if (uldsRes.ok) {
         const uldData = await uldsRes.json();
-        setUlds(uldData);
+        setUlds(sortUldsSerialWise(uldData));
       }
     } catch (err) {
       console.error(err);

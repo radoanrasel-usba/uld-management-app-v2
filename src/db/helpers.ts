@@ -85,7 +85,10 @@ export async function deleteUserByUid(uid: string) {
 // -----------------------------------------------------------------------------
 export async function getUlds() {
   try {
-    return await db.select().from(ulds).orderBy(desc(ulds.id));
+    const rows = await db.select().from(ulds);
+    return rows.sort((a, b) =>
+      a.number.localeCompare(b.number, undefined, { numeric: true, sensitivity: 'base' })
+    );
   } catch (error) {
     console.error('getUlds failed:', error);
     throw new Error('Database error while retrieving ULDs.', { cause: error });
